@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Shamrit Phagura | Computer Science, Systems and Networking</title>
+  <meta name="description" content="Shamrit Phagura, Computer Science student at Sacramento State. Networking and systems projects in Java: reliable transport over UDP, a routing control plane, an API security policy engine, and a rate-limiting HTTP gateway.">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap">
+      <a class="brand" href="index.html">Shamrit Phagura</a>
+      <nav aria-label="Main">
+        <a href="#projects">Projects</a>
+        <a href="#about">About</a>
+        <a href="https://github.com/0x5h4mkp">GitHub</a>
+        <a href="mailto:shamritkphagura@outlook.com">Email</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <div class="wrap">
+      <section class="hero">
+        <h1>Shamrit Phagura</h1>
+        <p class="role">Computer Science student at Sacramento State &middot; B.S. expected May 2028</p>
+        <p>I like systems and networking work: protocols, concurrency, and what a program
+        should do when the network drops a packet or a backend goes down. This page
+        collects four networking projects in Java, each with a write-up of how it works,
+        how it was tested, and what broke along the way.</p>
+        <ul class="links">
+          <li><a href="https://github.com/0x5h4mkp">GitHub: 0x5h4mkp</a></li>
+          <li><a href="mailto:shamritkphagura@outlook.com">shamritkphagura@outlook.com</a></li>
+          <li><a href="https://www.linkedin.com/in/shamrit-phagura-510369363/">LinkedIn</a></li>
+        </ul>
+      </section>
+
+      <section id="projects" aria-labelledby="projects-title">
+        <p class="kicker">Projects</p>
+        <h2 id="projects-title">Networking projects</h2>
+        <div class="cards">
+
+          <article class="card">
+            <h3><a href="projects/reliable-udp-transport.html">Reliable UDP Transport</a></h3>
+            <p class="meta">Java 21 &middot; transport layer</p>
+            <p>A TCP-style sender that delivers a file byte-for-byte over UDP through a proxy
+            that drops, delays, and reorders packets. Sliding window, fast retransmit,
+            Go-Back-N on timeout, Jacobson/Karels RTT estimation with Karn's rule, and AIMD
+            congestion control.</p>
+            <ul class="tags"><li>UDP</li><li>sliding window</li><li>congestion control</li><li>threads</li></ul>
+            <div class="actions">
+              <a href="projects/reliable-udp-transport.html">Case study</a>
+              <a href="https://github.com/0x5h4mkp/reliable-udp-transport">Code on GitHub</a>
+            </div>
+          </article>
+
+          <article class="card">
+            <h3><a href="projects/routing-control-plane.html">Routing Control Plane</a></h3>
+            <p class="meta">Java 21 &middot; network layer</p>
+            <p>An engine that takes link up/down events over TCP, reruns Dijkstra for every
+            router, and publishes all forwarding tables as one atomic generation, so a
+            reader never sees half-old, half-new routes.</p>
+            <ul class="tags"><li>link state</li><li>Dijkstra</li><li>atomic publish</li><li>JSON over TCP</li></ul>
+            <div class="actions">
+              <a href="projects/routing-control-plane.html">Case study</a>
+              <a href="https://github.com/0x5h4mkp/routing-control-plane">Code on GitHub</a>
+            </div>
+          </article>
+
+          <article class="card">
+            <h3><a href="projects/edge-api-policy-engine.html">Edge API Policy Engine</a></h3>
+            <p class="meta">Java 21 &middot; API security</p>
+            <p>The request-checking core of an API gateway: per-IP token-bucket rate limiting,
+            object-level authorization (BOLA) checks, and allowlist schema validation, run in a
+            fixed order that fails closed.</p>
+            <ul class="tags"><li>token bucket</li><li>BOLA</li><li>input validation</li><li>fail closed</li></ul>
+            <div class="actions">
+              <a href="projects/edge-api-policy-engine.html">Case study</a>
+              <a href="https://github.com/0x5h4mkp/edge-api-policy-engine">Code on GitHub</a>
+            </div>
+          </article>
+
+          <article class="card">
+            <h3><a href="projects/model-access-gateway.html">Model Access Gateway</a></h3>
+            <p class="meta">Java 21 &middot; application layer</p>
+            <p>A concurrent HTTP/1.1 server on raw sockets that rate-limits a chat model. Each
+            request calls Time, WHOIS, and Redis services, each with its own wire protocol,
+            with WHOIS and Redis queried in parallel on virtual threads.</p>
+            <ul class="tags"><li>HTTP/1.1</li><li>sockets</li><li>virtual threads</li><li>Redis RESP</li></ul>
+            <div class="actions">
+              <a href="projects/model-access-gateway.html">Case study</a>
+              <a href="https://github.com/0x5h4mkp/model-access-gateway">Code on GitHub</a>
+            </div>
+          </article>
+
+        </div>
+      </section>
+
+      <section id="about" aria-labelledby="about-title">
+        <p class="kicker">About</p>
+        <h2 id="about-title">How these projects were built</h2>
+        <div class="prose">
+          <p>All four come from CSC 138, Computer Networks, at Sacramento State (Fall 2026).
+          In each one the instructor provided a working program with the core networking
+          methods removed, plus test harnesses such as a lossy network proxy and a
+          topology simulator. The removed methods were my part. Each write-up and README
+          says exactly which code was provided and which was mine.</p>
+          <div class="note">
+            <p><strong>On AI use.</strong> The course allowed AI tools if they were cited.
+            I wrote my parts of these projects with help from Claude (Anthropic), and
+            every source file says so in its header. I ran the tests on my own machine,
+            read the traces, and studied each method line by line for exams that asked
+            about these projects.</p>
+          </div>
+          <h3>Tools</h3>
+          <p>Java 21 (sockets, virtual threads, <code>synchronized</code> and
+          <code>AtomicReference</code>), Python, bash and PowerShell, curl, Git.
+          Protocols used in these projects: TCP, UDP, HTTP/1.1, RFC 868, WHOIS, Redis RESP2, JSON.</p>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <p>Shamrit Phagura &middot; <a href="mailto:shamritkphagura@outlook.com">shamritkphagura@outlook.com</a> &middot; <a href="https://github.com/0x5h4mkp">github.com/0x5h4mkp</a> &middot; <a href="https://www.linkedin.com/in/shamrit-phagura-510369363/">LinkedIn</a></p>
+      <p>Plain HTML and CSS, hosted on GitHub Pages.</p>
+    </div>
+  </footer>
+</body>
+</html>
