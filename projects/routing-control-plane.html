@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Routing Control Plane | Shamrit Phagura</title>
+  <meta name="description" content="Case study: an event-driven link-state routing engine in Java that recomputes Dijkstra for every router and publishes forwarding tables as one atomic generation.">
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap">
+      <a class="brand" href="../index.html">Shamrit Phagura</a>
+      <nav aria-label="Main">
+        <a href="../index.html#projects">Projects</a>
+        <a href="https://github.com/0x5h4mkp">GitHub</a>
+        <a href="mailto:shamritkphagura@outlook.com">Email</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <article>
+      <header class="case-head">
+        <p class="kicker">Case study &middot; Network layer</p>
+        <h1>Routing Control Plane</h1>
+        <p class="lede">A routing engine that reacts to links going down and coming back,
+        recomputes every router's forwarding table, and swaps them all in at once, so
+        nobody ever reads a mix of old and new routes.</p>
+        <ul class="facts">
+          <li><strong>Language:</strong> Java 21</li>
+          <li><strong>Context:</strong> CSC 138 Project 3, Fall 2026</li>
+          <li><strong>Code:</strong> <a href="https://github.com/0x5h4mkp/routing-control-plane">github.com/0x5h4mkp/routing-control-plane</a></li>
+        </ul>
+        <nav class="toc" aria-label="On this page">
+          <ol>
+            <li><a href="#problem">Problem and scope</a></li>
+            <li><a href="#architecture">Architecture</a></li>
+            <li><a href="#decisions">Design decisions and tradeoffs</a></li>
+            <li><a href="#verification">How it was tested</a></li>
+            <li><a href="#edge">The edge cases that matter</a></li>
+            <li><a href="#evidence">Evidence</a></li>
+            <li><a href="#next">Limitations and next steps</a></li>
+          </ol>
+        </nav>
+      </header>
+
+      <div class="prose">
+      <section id="problem">
+        <h2>1. Problem and scope</h2>
+        <p>Routers split their work into two planes. The <strong>data plane</strong> forwards
+        each packet by looking up its destination in a forwarding table. The
+        <strong>control plane</strong> builds those tables in the background, and has to
+        rebuild them whenever the topology changes.</p>
+        <p>This engine is a control plane. Clients send it topology events as JSON lines over
+        TCP. For each accepted event, it updates its model of the network, runs Dijkstra from
+        every router, and publishes one complete set of forwarding tables with a new
+        generation number. Clients can then ask for the whole snapshot or for specific
+        routes.</p>
+        <p>The hard part isn't Dijkstra (the solver was provided). It's the transition: making
+        sure that while tables are being rebuilt, nobody can read a state where router A has
+        the new routes and router B still has the old ones. Mixed tables like that are how
+        real networks end up with forwarding loops and black holes during convergence.</p>
+        <h3>What I built vs. what was provided</h3>
+        <table>
+          <thead><tr><th>Part</th><th>Source</th></tr></thead>
+          <tbody>
+            <tr><td><code>RoutingController.handle()</code>: event lifecycle, applying the change, one snapshot per event, computing all tables, atomic publication, generation counter, timing audit</td><td>Mine, written with AI assistance</td></tr>
+            <tr><td><code>ForwardingTableBuilder.build()</code> and <code>firstHop()</code>: turning a shortest-path tree into next-hop entries, including unreachable destinations</td><td>Mine, written with AI assistance</td></tr>
+            <tr><td>TCP server and framing, JSON codec, <code>TopologyGraph</code>, <code>DijkstraSolver</code>, <code>ForwardingStore</code>, data records</td><td>Instructor-provided</td></tr>
+            <tr><td><code>ForwardingTests.java</code> (9 builder cases), <code>TopologySimulator.py</code> (end-to-end checker)</td><td>Instructor-provided</td></tr>
+          </tbody>
+        </table>
+        <p>The course allowed AI with citation. My two methods were written with Claude, as the
+        header of <code>cpe.java</code> says.</p>
+      </section>
+
+      <section id="architecture">
+        <h2>2. Architecture</h2>
+        <figure>
+          <svg class="diagram" viewBox="0 0 720 330" role="img" aria-labelledby="p3-title p3-desc">
+            <title id="p3-title">Event processing pipeline</title>
+            <desc id="p3-desc">A topology event enters the synchronized handle method: validate and apply to the graph, take one snapshot, run Dijkstra and build a table for every router, then publish the full set through one atomic reference swap. Readers handling SNAPSHOT and QUERY read the atomic reference without locking.</desc>
+            <defs><marker id="ah3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#8a929c"/></marker></defs>
+            <text x="20" y="30" font-weight="600">TCP client</text>
+            <text x="20" y="48" class="small">INIT / LINK_DOWN / LINK_UP</text>
+            <rect x="15" y="65" width="690" height="125" rx="10" class="box"/>
+            <text x="130" y="88" font-weight="600">RoutingController.handle(event): synchronized, one event at a time</text>
+            <rect x="30" y="102" width="120" height="70" rx="6" class="mine"/>
+            <text x="42" y="128" font-size="13" font-weight="600">1. validate,</text>
+            <text x="42" y="146" font-size="13" font-weight="600">apply to graph</text>
+            <text x="42" y="163" class="small">reject = no change</text>
+            <rect x="170" y="102" width="115" height="70" rx="6" class="mine"/>
+            <text x="182" y="128" font-size="13" font-weight="600">2. snapshot</text>
+            <text x="182" y="146" class="small">one immutable</text>
+            <text x="182" y="162" class="small">copy of graph</text>
+            <rect x="305" y="102" width="200" height="70" rx="6" class="mine"/>
+            <text x="317" y="128" font-size="13" font-weight="600">3. for every router:</text>
+            <text x="317" y="146" class="small">Dijkstra (provided) + build()</text>
+            <text x="317" y="162" class="small">into a fresh map</text>
+            <rect x="525" y="102" width="165" height="70" rx="6" class="mine"/>
+            <text x="537" y="128" font-size="13" font-weight="600">4. publish</text>
+            <text x="537" y="146" class="small">AtomicReference.set(</text>
+            <text x="537" y="162" class="small">generation N+1)</text>
+            <path d="M150,137 L168,137" class="arrow" marker-end="url(#ah3)"/>
+            <path d="M285,137 L303,137" class="arrow" marker-end="url(#ah3)"/>
+            <path d="M505,137 L523,137" class="arrow" marker-end="url(#ah3)"/>
+            <path d="M90,52 L90,100" class="arrow" marker-end="url(#ah3)"/>
+            <rect x="470" y="235" width="235" height="75" rx="6" class="box"/>
+            <text x="482" y="262" font-size="13" font-weight="600">SNAPSHOT / QUERY readers</text>
+            <text x="482" y="282" class="small">read the reference, no lock:</text>
+            <text x="482" y="298" class="small">whole gen N or whole gen N+1</text>
+            <path d="M607,172 L607,233" class="arrow" marker-end="url(#ah3)"/>
+            <rect x="15" y="235" width="420" height="75" rx="6" class="box"/>
+            <text x="27" y="262" font-size="13" font-weight="600">ACK back to client</text>
+            <text x="27" y="282" class="small">generation + nanoTime at: accepted, compute started,</text>
+            <text x="27" y="298" class="small">compute finished, published</text>
+            <path d="M560,172 C520,215 470,230 437,262" class="arrow" marker-end="url(#ah3)"/>
+          </svg>
+          <figcaption>Writers are serialized by <code>synchronized</code>. Readers never lock: they get whichever complete generation the atomic reference points at.</figcaption>
+        </figure>
+        <p>The core of <code>handle()</code>, with the order that matters:</p>
+        <pre><code>synchronized AuditRecord handle(TopologyEvent event) {
+    long acceptedNanos = System.nanoTime();
+
+    // 1. lifecycle check + model change; anything invalid throws here,
+    //    before generation or published tables are touched
+    ...graph.initialize(...) or graph.change(...)
+
+    // 2. ONE snapshot, so every router computes from the same topology
+    GraphSnapshot topology = graph.snapshot();
+    long computeStartedNanos = System.nanoTime();
+
+    // 3. build every table into a fresh map before publishing anything
+    Map&lt;String, Map&lt;String, RouteEntry&gt;&gt; tables = new TreeMap&lt;&gt;();
+    for (String root : topology.adjacency().keySet())
+        tables.put(root, builder.build(topology, solver.compute(topology, root)));
+    long computeFinishedNanos = System.nanoTime();
+
+    // 4. one atomic swap of the complete result
+    forwarding.publish(new ForwardingSnapshot(generation + 1, tables));
+    generation++;
+    long publishedNanos = System.nanoTime();
+    ...
+}</code></pre>
+      </section>
+
+      <section id="decisions">
+        <h2>3. Design decisions and tradeoffs</h2>
+
+        <h3>Atomic publication instead of in-place updates</h3>
+        <p>The simple approach is to update each router's table as you compute it. That
+        leaves a window where some tables are new and some are old. If A's new route points
+        through B, but B still has the old route pointing back through A, packets loop
+        between them. Building everything into a new map and publishing it with one
+        <code>AtomicReference</code> write closes that window. The cost is memory: two full
+        generations exist briefly. For a 64-router cap, that's nothing.</p>
+
+        <h3>One snapshot per event</h3>
+        <p>Each event takes exactly one immutable snapshot of the graph, and every router's
+        Dijkstra run uses that same snapshot. Calling <code>graph.snapshot()</code> inside the
+        loop would work today (writers are serialized), but it would make correctness depend
+        on that and stop being obviously right. Taking the snapshot <em>before</em> applying
+        the event would be a real bug: every table would be computed from the old topology.</p>
+
+        <h3>Serialized writers, lock-free readers</h3>
+        <p>Events are processed one at a time under <code>synchronized</code>, in arrival order.
+        That gives up parallel computation, but it means generation numbers line up exactly with
+        event order, and a slow computation can never publish late over a newer one. Readers
+        don't take the lock at all, so a query is never blocked by a recompute in progress.</p>
+
+        <h3>Validate before touching state</h3>
+        <p>A rejected event (unknown link, cost 0, a second <code>INIT</code>) must leave the
+        generation and the published tables exactly as they were. All validation happens in
+        step 1, which throws before anything has been changed. On the other side, every
+        <em>accepted</em> event advances the generation, even a repeat of a state already in
+        effect, so the generation reliably counts processed events.</p>
+
+        <h3>Every router gets an entry, even unreachable ones</h3>
+        <p>The solver only reports destinations it could reach. The builder loops over every
+        router in the topology instead, so a partitioned destination shows up as an explicit
+        <code>reachable=false</code> entry instead of silently disappearing from the table.</p>
+      </section>
+
+      <section id="verification">
+        <h2>4. How it was tested</h2>
+        <ul>
+          <li><strong>Unit tests</strong> (<code>ForwardingTests</code>, 9 cases): self route,
+          direct neighbor, multi-hop route, unreachable destination, complete table, equal-cost
+          tie handling, costs past the <code>int</code> range, unmodifiable output, and
+          rebuilding without stale routes.</li>
+          <li><strong>End-to-end simulator</strong> (<code>TopologySimulator.py</code>): drives
+          the engine over a real TCP socket through 7 generations on a 5-router topology:
+          failure, a full partition, recovery, a repeated event, and a cost change. After every
+          event it compares all 25 routes against its own Floyd-Warshall oracle, a
+          completely different shortest-path algorithm.</li>
+          <li><strong>Rejection</strong>: 7 kinds of invalid request, each followed by a check
+          that generation 7 and every table are unchanged.</li>
+          <li><strong>Framing</strong>: one JSON message split across two TCP writes, and two
+          messages arriving in one write. Both must parse correctly.</li>
+        </ul>
+        <p>The simulator also passed end to end on my Windows laptop. One local snag there:
+        <code>python</code> pointed at the Microsoft Store alias instead of an interpreter, so
+        the simulator ran through the <code>py</code> launcher instead.</p>
+      </section>
+
+      <section id="edge">
+        <h2>5. The edge cases that matter</h2>
+
+        <h3>First hop is not the predecessor</h3>
+        <p>Dijkstra returns a predecessor map: for each destination, the router right before it
+        on the shortest path. A forwarding table needs the opposite end: the first router
+        after the source. Using the predecessor directly works for neighbors and 2-hop paths,
+        then quietly breaks on longer ones. The tutorial calls out that symptom: direct
+        neighbors pass, multi-hop fails.</p>
+        <figure>
+          <svg class="diagram" viewBox="0 0 720 180" role="img" aria-labelledby="fh-title fh-desc">
+            <title id="fh-title">First hop versus predecessor</title>
+            <desc id="fh-desc">After link R4-R5 fails, R1 reaches R5 by R1 to R2 to R3 to R5. R5's predecessor is R3, but the first hop out of R1 is R2.</desc>
+            <defs><marker id="ah4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#8a929c"/></marker></defs>
+            <circle cx="70" cy="80" r="26" class="mine"/><text x="58" y="85" font-weight="600">R1</text>
+            <circle cx="250" cy="80" r="26" class="box"/><text x="238" y="85" font-weight="600">R2</text>
+            <circle cx="430" cy="80" r="26" class="box"/><text x="418" y="85" font-weight="600">R3</text>
+            <circle cx="610" cy="80" r="26" class="mine"/><text x="598" y="85" font-weight="600">R5</text>
+            <path d="M96,80 L222,80" class="arrow" marker-end="url(#ah4)"/><text x="150" y="70" class="small">10</text>
+            <path d="M276,80 L402,80" class="arrow" marker-end="url(#ah4)"/><text x="330" y="70" class="small">20</text>
+            <path d="M456,80 L582,80" class="arrow" marker-end="url(#ah4)"/><text x="515" y="70" class="small">5</text>
+            <text x="190" y="135" class="ok-text" font-size="14">first hop = R2 (correct next hop)</text>
+            <text x="420" y="160" class="bad-text" font-size="14">predecessor of R5 = R3 (wrong next hop)</text>
+          </svg>
+          <figcaption>Real case from the evidence below: after R4-R5 fails, R1's route to R5 costs 35 and must forward to R2.</figcaption>
+        </figure>
+        <p>The fix walks the predecessor chain backward from the destination and stops one step
+        before the source:</p>
+        <pre><code>String node = destination;
+String previous = predecessors.get(node);
+while (!previous.equals(source)) {   // stop when the step behind us IS the source
+    node = previous;
+    previous = predecessors.get(node);
+}
+return node;                          // the router right after the source</code></pre>
+        <p>Two near-misses are worth knowing: looping <code>while (!node.equals(source))</code>
+        walks one step too far and returns the source itself, and returning
+        <code>previous</code> after the loop returns the source too.</p>
+
+        <h3>Order inside <code>handle()</code></h3>
+        <p>Each of these orderings compiles and looks reasonable, and each is wrong:</p>
+        <ul>
+          <li>Snapshot before applying the event: tables reflect the topology <em>before</em> the change.</li>
+          <li>Publishing per router inside the loop: readers can see mixed generations.</li>
+          <li>Incrementing <code>generation</code> before validation: a rejected event still burns a generation number.</li>
+          <li>Taking <code>computeFinishedNanos</code> after publishing: the audit blames publication time on computation.</li>
+        </ul>
+      </section>
+
+      <section id="evidence">
+        <h2>6. Evidence</h2>
+        <p>R1's routes as links fail, captured by querying the running engine. Topology:
+        R1-R2 (10), R1-R4 (5), R2-R3 (20), R3-R5 (5), R4-R5 (15).</p>
+        <pre class="term"><code>INIT (generation 1)
+  R1 -&gt; R2: nextHop=R2 cost=10 reachable=true
+  R1 -&gt; R3: nextHop=R4 cost=25 reachable=true
+  R1 -&gt; R4: nextHop=R4 cost=5 reachable=true
+  R1 -&gt; R5: nextHop=R4 cost=20 reachable=true
+ACK LINK_DOWN gen 2 elapsedNanos 499017
+after R4-R5 down (generation 2)
+  R1 -&gt; R3: nextHop=R2 cost=30 reachable=true
+  <span class="hl">R1 -&gt; R5: nextHop=R2 cost=35 reachable=true</span>    <span class="c"># 3-hop path, first hop R2</span>
+ACK LINK_DOWN gen 3 elapsedNanos 418496
+after R2-R3 down (generation 3, partition)
+  R1 -&gt; R3: nextHop=None cost=None reachable=false
+  R1 -&gt; R5: nextHop=None cost=None reachable=false
+rejected: {'type': 'ERROR', 'id': 'bad', 'message': 'Unknown link'}
+generation still 3</code></pre>
+        <p>Test output:</p>
+        <pre class="term"><code>$ java ForwardingTests
+PASS  self route
+PASS  direct neighbor
+PASS  multi-hop route
+PASS  unreachable destination
+PASS  complete table
+PASS  selected equal-cost predecessor tree
+PASS  large path cost
+PASS  unmodifiable result
+PASS  rebuild without obsolete routes
+<span class="ok">9/9 cases passed</span>
+
+$ python3 TopologySimulator.py --port 8080
+PASS  initial tables (generation 1)
+PASS  generation 2: R4-R5 down
+PASS  generation 3: R2-R3 down
+PASS  generation 4: R5-R4 up
+PASS  generation 5: R2-R3 up
+PASS  generation 6: R2-R3 up
+PASS  generation 7: R4-R5 up
+PASS  rejection preserves installed state
+<span class="ok">TCP baseline, failure, partition, recovery, rejection, and framing: PASS</span></code></pre>
+        <p>Timing audit from the engine (event to published, 5 routers):</p>
+        <table>
+          <thead><tr><th>Event</th><th>Generation</th><th>Accepted to published</th></tr></thead>
+          <tbody>
+            <tr><td>INIT</td><td>1</td><td>6.27 ms</td></tr>
+            <tr><td>LINK_DOWN R4-R5</td><td>2</td><td>0.50 ms</td></tr>
+            <tr><td>LINK_DOWN R2-R3</td><td>3</td><td>0.41 ms</td></tr>
+            <tr><td>LINK_UP R5-R4</td><td>4</td><td>0.62 ms</td></tr>
+            <tr><td>LINK_UP R2-R3</td><td>5</td><td>0.73 ms</td></tr>
+          </tbody>
+        </table>
+        <p>The first event is about 10 times slower than the rest. That's the JVM loading and
+        compiling the code paths for the first time, not the routing work itself. It is also a
+        reminder of what these timestamps don't measure: time spent in the network or waiting
+        for the lock happens before <code>acceptedNanos</code>, and an ACK proves the tables
+        were published, not that any packet was actually delivered.</p>
+      </section>
+
+      <section id="next">
+        <h2>7. Limitations and next steps</h2>
+        <ul>
+          <li><strong>Full recompute on every event.</strong> One link change reruns Dijkstra for
+          all N routers. Incremental shortest-path algorithms only redo the affected part of the
+          tree, which would matter at real network sizes.</li>
+          <li><strong>No equal-cost multipath.</strong> Ties go to the alphabetically first next
+          hop. ECMP would keep all equal-cost next hops and spread traffic across them.</li>
+          <li><strong>One writer.</strong> A burst of events queues up behind the lock.
+          Coalescing (if three events are waiting, apply all three and compute once) would cut
+          the work while keeping atomic publication.</li>
+          <li><strong>Centralized.</strong> Real link-state protocols like OSPF flood updates
+          and every router computes its own table. This engine models the computation and
+          publication, not the flooding.</li>
+        </ul>
+        <p>Build and run instructions are in the
+        <a href="https://github.com/0x5h4mkp/routing-control-plane#build-and-run">repository README</a>.</p>
+      </section>
+      </div>
+
+      <nav class="pager" aria-label="More projects">
+        <a href="reliable-udp-transport.html">&larr; Previous: Reliable UDP Transport</a>
+        <a href="edge-api-policy-engine.html">Next: Edge API Policy Engine &rarr;</a>
+      </nav>
+    </article>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <p>Shamrit Phagura &middot; <a href="mailto:shamritkphagura@outlook.com">shamritkphagura@outlook.com</a> &middot; <a href="https://github.com/0x5h4mkp">github.com/0x5h4mkp</a> &middot; <a href="https://www.linkedin.com/in/shamrit-phagura-510369363/">LinkedIn</a></p>
+    </div>
+  </footer>
+</body>
+</html>
