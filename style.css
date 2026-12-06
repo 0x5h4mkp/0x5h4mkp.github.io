@@ -1,18 +1,21 @@
 /* Shamrit Phagura portfolio. Plain CSS, no framework. */
 
 :root {
-  --bg: #fbfaf7;
-  --surface: #ffffff;
-  --text: #1d1f23;
-  --muted: #5b6069;
-  --line: #e3e1db;
-  --accent: #1f5f8b;
-  --accent-soft: #e8f0f6;
-  --code-bg: #15181d;
-  --code-text: #dfe3e8;
-  --code-dim: #8a929c;
-  --ok: #3f8f5a;
-  --bad: #b5523b;
+  --bg: #f7f2ea;
+  --surface: #fffcf7;
+  --text: #1d1a18;
+  --muted: #6b625a;
+  --line: #e7ddd0;
+  --accent: #a3423a;
+  --accent-soft: #f5e4df;
+  --gold: #d9a62e;
+  --tag-bg: #f7e8bf;
+  --tag-text: #6d4f0b;
+  --code-bg: #1d1a18;
+  --code-text: #ece5dc;
+  --code-dim: #968b80;
+  --ok: #4f8a4a;
+  --bad: #a3423a;
   --max: 46rem;
   --wide: 62rem;
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
@@ -21,14 +24,19 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #121418;
-    --surface: #1a1d22;
-    --text: #e6e8eb;
-    --muted: #a0a7b0;
-    --line: #2b2f36;
-    --accent: #6fb1e0;
-    --accent-soft: #1c2a36;
-    --code-bg: #0c0e11;
+    --bg: #151312;
+    --surface: #1e1b19;
+    --text: #ede6de;
+    --muted: #a99f95;
+    --line: #342e2a;
+    --accent: #db7a6d;
+    --accent-soft: #3a2421;
+    --gold: #e6bc52;
+    --tag-bg: #3a3020;
+    --tag-text: #ecc96b;
+    --code-bg: #0f0d0c;
+    --ok: #8cc98f;
+    --bad: #e5876f;
   }
 }
 
@@ -126,8 +134,8 @@ h3 { font-size: 1.15rem; margin: 1.8rem 0 0.5rem; }
 .tags li {
   font-family: var(--mono);
   font-size: 0.75rem;
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--tag-bg);
+  color: var(--tag-text);
   border-radius: 4px;
   padding: 0.12rem 0.45rem;
 }
@@ -197,3 +205,14 @@ footer { border-top: 1px solid var(--line); margin-top: 2rem; padding: 1.6rem 0 
 footer p { margin: 0.2rem 0; }
 .toc li { margin: 0 0 0.25rem; break-inside: avoid; }
 .facts code { white-space: nowrap; }
+
+/* warm accents */
+.topbar { border-top: 4px solid var(--accent); }
+.hero h1 { display: inline-block; background: linear-gradient(transparent 68%, var(--tag-bg) 68%); padding: 0 0.15em; margin-left: -0.15em; }
+.kicker { color: var(--accent); }
+.card { border-top: 3px solid var(--gold); transition: border-color 0.15s, transform 0.15s; }
+.card:hover { border-color: var(--accent); border-top-color: var(--accent); transform: translateY(-2px); }
+.links a:hover { border-color: var(--gold); background: var(--tag-bg); }
+.note { border-left-color: var(--gold); }
+h2 { position: relative; }
+.case-head h1 { text-decoration: underline; text-decoration-color: var(--gold); text-decoration-thickness: 4px; text-underline-offset: 0.18em; }
