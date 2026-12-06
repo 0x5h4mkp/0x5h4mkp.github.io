@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Edge API Policy Engine | Shamrit Phagura</title>
+  <meta name="description" content="Case study: an API gateway policy engine in Java with per-IP token-bucket rate limiting, BOLA authorization checks, and allowlist schema validation that fails closed.">
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap">
+      <a class="brand" href="../index.html">Shamrit Phagura</a>
+      <nav aria-label="Main">
+        <a href="../index.html#projects">Projects</a>
+        <a href="https://github.com/0x5h4mkp">GitHub</a>
+        <a href="mailto:shamritkphagura@outlook.com">Email</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <article>
+      <header class="case-head">
+        <p class="kicker">Case study &middot; API security</p>
+        <h1>Edge API Policy Engine</h1>
+        <p class="lede">The decision logic of an API gateway: should this request reach the
+        backend? Four checks in a fixed order, and anything unexpected gets denied.</p>
+        <ul class="facts">
+          <li><strong>Language:</strong> Java 21, compiled with <code>-Xlint:all -Werror</code></li>
+          <li><strong>Context:</strong> CSC 138 Project 4, Fall 2026</li>
+          <li><strong>Code:</strong> <a href="https://github.com/0x5h4mkp/edge-api-policy-engine">github.com/0x5h4mkp/edge-api-policy-engine</a></li>
+        </ul>
+        <nav class="toc" aria-label="On this page">
+          <ol>
+            <li><a href="#problem">Problem and scope</a></li>
+            <li><a href="#architecture">Architecture</a></li>
+            <li><a href="#decisions">Design decisions and tradeoffs</a></li>
+            <li><a href="#verification">How it was tested</a></li>
+            <li><a href="#edge">Edge cases tested</a></li>
+            <li><a href="#evidence">Evidence</a></li>
+            <li><a href="#next">Limitations and next steps</a></li>
+          </ol>
+        </nav>
+      </header>
+
+      <div class="prose">
+      <section id="problem">
+        <h2>1. Problem and scope</h2>
+        <p>A network firewall sees IP addresses and ports. The most common API attacks arrive as
+        normal-looking HTTPS requests on port 443 from logged-in users, so a firewall can't see
+        them. This engine works at the application layer, after TLS is terminated, and targets
+        three of them:</p>
+        <ul>
+          <li><strong>Resource exhaustion:</strong> a client floods the API to burn backend threads and CPU.</li>
+          <li><strong>Broken object-level authorization (BOLA):</strong> a logged-in user changes an ID in the URL, from <code>/users/alice</code> to <code>/users/bob</code>, to read someone else's data.</li>
+          <li><strong>Malformed or injected input:</strong> unexpected keys, types, or characters meant to break a backend parser.</li>
+        </ul>
+        <p>The provided harness replays request traces (timestamp, client IP, bearer token,
+        method, path, body) and prints each decision.</p>
+        <h3>What I built vs. what was provided</h3>
+        <table>
+          <thead><tr><th>Part</th><th>Source</th></tr></thead>
+          <tbody>
+            <tr><td><code>allowRateLimit</code>, <code>checkAuthAndBola</code>, <code>validateSchema</code> (with <code>isValidItem</code>, <code>isValidAmount</code>), <code>evaluate</code></td><td>Mine, written with AI assistance</td></tr>
+            <tr><td>Fields, <code>TokenBucket</code> and <code>TokenInfo</code> classes, configuration methods</td><td>Instructor-provided starter</td></tr>
+            <tr><td><code>Main.java</code> trace harness, <code>Makefile</code>, 5 test traces</td><td>Instructor-provided</td></tr>
+            <tr><td><code>test_tr/edge_cases.trace</code> (19 boundary cases)</td><td>Added during testing</td></tr>
+          </tbody>
+        </table>
+        <p>The course allowed AI with citation. The four policy methods were written with
+        Claude, as the header of <code>EdgePolicy.java</code> says.</p>
+      </section>
+
+      <section id="architecture">
+        <h2>2. Architecture</h2>
+        <figure>
+          <svg class="diagram" viewBox="0 0 720 250" role="img" aria-labelledby="p4-title p4-desc">
+            <title id="p4-title">Policy pipeline</title>
+            <desc id="p4-desc">A request passes four stages in order: rate limit, authentication and BOLA, schema validation, then allow. Each of the first three stages can deny with its own status code: 429, 401 or 403, and 400.</desc>
+            <defs><marker id="ah5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#8a929c"/></marker></defs>
+            <text x="15" y="75" font-size="14" font-weight="600">request</text>
+            <path d="M75,70 L103,70" class="arrow" marker-end="url(#ah5)"/>
+            <rect x="105" y="35" width="140" height="70" rx="6" class="mine"/>
+            <text x="117" y="62" font-size="13" font-weight="600">1. rate limit</text>
+            <text x="117" y="82" class="small">token bucket per IP</text>
+            <path d="M245,70 L268,70" class="arrow" marker-end="url(#ah5)"/>
+            <rect x="270" y="35" width="150" height="70" rx="6" class="mine"/>
+            <text x="282" y="62" font-size="13" font-weight="600">2. auth + BOLA</text>
+            <text x="282" y="82" class="small">token, route, owner</text>
+            <path d="M420,70 L443,70" class="arrow" marker-end="url(#ah5)"/>
+            <rect x="445" y="35" width="140" height="70" rx="6" class="mine"/>
+            <text x="457" y="62" font-size="13" font-weight="600">3. schema</text>
+            <text x="457" y="82" class="small">allowlist only</text>
+            <path d="M585,70 L608,70" class="arrow" marker-end="url(#ah5)"/>
+            <rect x="610" y="35" width="95" height="70" rx="6" class="box"/>
+            <text x="622" y="62" font-size="13" font-weight="600" class="ok-text">ALLOW</text>
+            <text x="622" y="82" class="small">200 + user</text>
+            <path d="M175,105 L175,150" class="bad-arrow"/>
+            <path d="M345,105 L345,150" class="bad-arrow"/>
+            <path d="M515,105 L515,150" class="bad-arrow"/>
+            <text x="135" y="172" font-size="13" class="bad-text">429 RATE_LIMIT</text>
+            <text x="285" y="172" font-size="13" class="bad-text">401 UNAUTHENTICATED</text>
+            <text x="285" y="190" font-size="13" class="bad-text">403 UNKNOWN_ROUTE</text>
+            <text x="285" y="208" font-size="13" class="bad-text">403 BOLA_FORBIDDEN</text>
+            <text x="470" y="172" font-size="13" class="bad-text">400 SCHEMA_INVALID</text>
+            <text x="15" y="238" class="small">Cheapest check first. The first failure decides the response, and later stages never run.</text>
+          </svg>
+          <figcaption>The order is part of the security design, not just a preference.</figcaption>
+        </figure>
+        <pre><code>public Main.Decision evaluate(Main.Request req) {
+    if (!allowRateLimit(req.ip, req.timestampMs))
+        return new Main.Decision(false, 429, "RATE_LIMIT", "-");
+
+    String auth = checkAuthAndBola(req.token, req.path);
+    if (auth.equals("UNAUTHENTICATED"))
+        return new Main.Decision(false, 401, "UNAUTHENTICATED", "-");
+    if (!auth.equals("OK"))
+        return new Main.Decision(false, 403, auth, "-");   // UNKNOWN_ROUTE or BOLA_FORBIDDEN
+
+    if (!validateSchema(req.method, req.path, req.body))
+        return new Main.Decision(false, 400, "SCHEMA_INVALID", "-");
+
+    return new Main.Decision(true, 200, "OK", tokens.get(req.token).userId);
+}</code></pre>
+      </section>
+
+      <section id="decisions">
+        <h2>3. Design decisions and tradeoffs</h2>
+
+        <h3>Rate limiting goes first</h3>
+        <p>Checking a token bucket is a map lookup and some arithmetic. Authentication and schema
+        parsing cost more. If parsing ran first, a flood of junk would make the gateway do the
+        expensive work before ever saying 429. Putting the limiter first also means bad
+        requests still spend tokens. In <code>mixed.trace</code>, an attacker's first two
+        requests fail BOLA and schema checks, and their third gets 429 before any other check
+        runs.</p>
+
+        <h3>Token bucket with lazy refill</h3>
+        <p>Each IP gets its own bucket: up to <code>capacity</code> tokens (which allows short
+        bursts), refilling at <code>r</code> tokens per second, 1 token per request. There's no
+        background timer per client. The bucket stores only its token count and the time it
+        was last updated, and catches up when the next request arrives:</p>
+        <pre><code>double elapsedSec = Math.max(0.0, (nowMs - b.lastMs) / 1000.0);
+b.tokens = Math.min(bucketCapacity, b.tokens + elapsedSec * refillPerSec);
+b.lastMs = nowMs;
+if (b.tokens &gt;= 1.0) { b.tokens -= 1.0; return true; }
+return false;   // denied: token count unchanged</code></pre>
+        <p>Each piece is there for a reason:</p>
+        <ul>
+          <li><code>/ 1000.0</code>, not <code>/ 1000</code>: integer division would turn 999 ms into 0 seconds, so bursts of fast requests would never refill.</li>
+          <li><code>Math.max(0.0, ...)</code>: an out-of-order timestamp can't produce negative refill.</li>
+          <li><code>Math.min(capacity, ...)</code>: a client idle for an hour doesn't come back with 3,600 saved tokens.</li>
+          <li><code>lastMs</code> moves forward even on a 429, because the refill was already credited up to that moment.</li>
+        </ul>
+
+        <h3>Authentication is not authorization</h3>
+        <p>A valid token proves who you are, not what you can access. After the token check,
+        the engine parses the path as <code>/&lt;resource&gt;/&lt;owner&gt;/...</code> and
+        allows the request only if the caller's user ID equals the owner or the caller's role is
+        <code>admin</code>. Every other case, including any route it doesn't recognize, is
+        denied.</p>
+
+        <h3>Allowlist, not blocklist</h3>
+        <p>A blocklist (reject <code>'</code>, <code>&lt;script&gt;</code>, <code>OR 1=1</code>)
+        is always one encoding trick behind. The schema check does the opposite: it describes
+        exactly what's allowed and rejects everything else. A POST to
+        <code>/orders/&lt;owner&gt;</code> must have exactly two keys, <code>item</code> (1 to
+        32 characters of <code>[A-Za-z0-9_-]</code>) and <code>amount</code> (an integer from
+        1 to 10,000), with no duplicates and nothing extra. A GET must have no body. Every other
+        method fails.</p>
+
+        <h3>Fail closed</h3>
+        <p>When input is ambiguous (a missing token written as <code>-</code>, an empty owner, a
+        number that won't parse), the answer is always deny. A security check that errors out
+        should never let the request through to "keep the service available."</p>
+      </section>
+
+      <section id="verification">
+        <h2>4. How it was tested</h2>
+        <p>The build uses <code>javac -Xlint:all -Werror</code>, so any compiler warning fails it.
+        The five provided traces each target one stage: a clean baseline, a burst that exceeds the
+        bucket, BOLA and unknown-token attacks, schema violations, and a mixed attacker scenario.
+        All five produce the expected decisions and <code>STATS</code> counts.</p>
+        <p>The provided traces mostly test the obvious cases, so an extra
+        <code>edge_cases.trace</code> with 19 boundary requests was added. Each one targets a
+        specific way a validator can be off by one or too trusting.</p>
+      </section>
+
+      <section id="edge">
+        <h2>5. Edge cases tested</h2>
+
+        <h3>Java's <code>split</code> drops empty strings</h3>
+        <p>Java's <code>String.split</code> silently removes trailing empty strings. In the
+        body parser that is a real hole: <code>"item=a;amount=5;".split(";")</code> returns
+        just the two valid pairs, so a malformed body with a trailing separator would be
+        <em>accepted</em>. With <code>split(";", -1)</code>, the trailing empty pair is kept
+        and rejected, which is what the edge-case trace checks (request 10).</p>
+        <p>The path parser uses <code>-1</code> for the same reason. For <code>/users/</code>,
+        plain <code>split</code> returns <code>["users"]</code>, which is still denied, but
+        only by accident: it looks like a missing segment. With <code>-1</code> it becomes
+        <code>["users", ""]</code>, and the empty owner is rejected explicitly.</p>
+
+        <h3>Integer overflow in <code>amount</code></h3>
+        <p><code>amount=99999999999</code> is too big for an <code>int</code>.
+        <code>Integer.parseInt</code> throws <code>NumberFormatException</code> for it, which the
+        validator catches and treats as invalid. A version that parsed into a <code>long</code>
+        and forgot the range check, or caught the wrong exception, would let it through.</p>
+
+        <h3>"Letter or digit" is wider than ASCII</h3>
+        <p><code>Character.isLetterOrDigit</code> returns true for letters and digits in any
+        script, not just A to Z and 0 to 9. The spec says ASCII, so the item check compares
+        character ranges by hand.</p>
+
+        <h3>Off-by-one at every boundary</h3>
+        <p>The trace checks both sides of each limit: amount 0 vs 1, 10,000 vs 10,001, and item
+        length 32 vs 33. It also checks an empty item, a duplicate key, a missing key, a
+        lowercase method (<code>get</code>), and an admin posting with the keys in reverse order
+        (allowed, since key order doesn't matter).</p>
+      </section>
+
+      <section id="evidence">
+        <h2>6. Evidence</h2>
+        <p><code>ratelimit.trace</code>: capacity 3, refill 1 token per second. Five requests from
+        one IP in 40 ms, then a request from a different IP, then the first IP again 1.1 seconds
+        later:</p>
+        <pre class="term"><code>ALLOW req=0 ip=10.0.0.1 user=alice method=GET path=/users/alice/profile status=200
+ALLOW req=1 ip=10.0.0.1 user=alice method=GET path=/users/alice/profile status=200
+ALLOW req=2 ip=10.0.0.1 user=alice method=GET path=/users/alice/profile status=200
+<span class="bad">DENY req=3 ip=10.0.0.1 method=GET path=/users/alice/profile status=429 reason=RATE_LIMIT
+DENY req=4 ip=10.0.0.1 method=GET path=/users/alice/profile status=429 reason=RATE_LIMIT</span>
+ALLOW req=5 ip=10.0.0.2 user=bob method=GET path=/users/bob/profile status=200      <span class="c"># separate bucket</span>
+ALLOW req=6 ip=10.0.0.1 user=alice method=GET path=/users/alice/profile status=200  <span class="c"># refilled</span>
+STATS total=7 allowed=5 denied=2 rate_limited=2 auth_denied=0 schema_denied=0</code></pre>
+        <p><code>bola.trace</code>:</p>
+        <pre class="term"><code>DENY req=0 ... path=/users/alice/profile status=401 reason=UNAUTHENTICATED   <span class="c"># token "-"</span>
+DENY req=1 ... path=/users/alice/profile status=401 reason=UNAUTHENTICATED   <span class="c"># unknown token</span>
+<span class="bad">DENY req=2 ... path=/users/bob/profile status=403 reason=BOLA_FORBIDDEN</span>     <span class="c"># alice -&gt; bob</span>
+DENY req=3 ... path=/orders/alice status=403 reason=BOLA_FORBIDDEN          <span class="c"># bob -&gt; alice</span>
+DENY req=4 ... path=/internal/metrics status=403 reason=UNKNOWN_ROUTE
+ALLOW req=5 ... user=admin path=/users/bob/profile status=200
+ALLOW req=6 ... user=alice path=/users/alice/profile status=200</code></pre>
+        <p><code>edge_cases.trace</code> results:</p>
+        <table>
+          <thead><tr><th>Request</th><th>Result</th></tr></thead>
+          <tbody>
+            <tr><td><code>GET /users/</code> (empty owner)</td><td>403 UNKNOWN_ROUTE</td></tr>
+            <tr><td><code>GET /users</code>, <code>users/alice</code>, <code>//alice</code></td><td>403 UNKNOWN_ROUTE</td></tr>
+            <tr><td><code>item=a;item=b</code></td><td>400 (duplicate key)</td></tr>
+            <tr><td><code>amount=0</code> / <code>amount=10000</code> / <code>amount=10001</code></td><td>400 / 200 / 400</td></tr>
+            <tr><td><code>amount=99999999999</code></td><td>400 (overflow)</td></tr>
+            <tr><td><code>amount=5</code> with no item</td><td>400 (missing key)</td></tr>
+            <tr><td><code>item=a;amount=5;</code></td><td>400 (trailing separator)</td></tr>
+            <tr><td>item of 32 chars / 33 chars / empty</td><td>200 / 400 / 400</td></tr>
+            <tr><td>POST with no body; POST to <code>/users/alice</code>; PUT</td><td>400</td></tr>
+            <tr><td>admin: <code>amount=7;item=X_y-9</code> to <code>/orders/bob</code></td><td>200</td></tr>
+            <tr><td>lowercase <code>get</code></td><td>400</td></tr>
+          </tbody>
+        </table>
+        <pre class="term"><code>STATS total=19 allowed=3 denied=16 rate_limited=0 auth_denied=4 schema_denied=12</code></pre>
+      </section>
+
+      <section id="next">
+        <h2>7. Limitations and next steps</h2>
+        <ul>
+          <li><strong>Concurrency.</strong> The harness is single-threaded. In a real gateway,
+          20 threads could all read "1 token left" for the same IP before any of them writes 0,
+          and all 20 would pass. The refill, check, and decrement need to happen atomically per
+          bucket, with a lock per bucket or compare-and-swap, not one global lock that would make
+          every client wait on every other.</li>
+          <li><strong>Memory.</strong> Buckets are never removed, so an attacker rotating
+          through IPs grows the map forever. Idle buckets should expire.</li>
+          <li><strong>Who to limit.</strong> Limiting by IP alone is weak against a botnet and
+          unfair to many users behind one NAT. Limiting per token as well would help.</li>
+          <li><strong>Client feedback.</strong> A 429 should carry <code>Retry-After</code> so
+          well-behaved clients know when to come back.</li>
+          <li><strong>Audit logging.</strong> Production denials should be logged with time, IP,
+          path, and which rule fired, with bearer tokens redacted so the logs don't become a
+          target themselves.</li>
+        </ul>
+        <p>Build and run instructions are in the
+        <a href="https://github.com/0x5h4mkp/edge-api-policy-engine#build-and-run">repository README</a>.</p>
+      </section>
+      </div>
+
+      <nav class="pager" aria-label="More projects">
+        <a href="routing-control-plane.html">&larr; Previous: Routing Control Plane</a>
+        <a href="model-access-gateway.html">Next: Model Access Gateway &rarr;</a>
+      </nav>
+    </article>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <p>Shamrit Phagura &middot; <a href="mailto:shamritkphagura@outlook.com">shamritkphagura@outlook.com</a> &middot; <a href="https://github.com/0x5h4mkp">github.com/0x5h4mkp</a> &middot; <a href="https://www.linkedin.com/in/shamrit-phagura-510369363/">LinkedIn</a></p>
+    </div>
+  </footer>
+</body>
+</html>

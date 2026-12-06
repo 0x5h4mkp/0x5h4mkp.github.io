@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Model Access Gateway | Shamrit Phagura</title>
+  <meta name="description" content="Case study: a concurrent HTTP/1.1 gateway on raw Java sockets that rate-limits a chat model using RFC 868 Time, WHOIS, and Redis RESP2 services in parallel on virtual threads.">
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap">
+      <a class="brand" href="../index.html">Shamrit Phagura</a>
+      <nav aria-label="Main">
+        <a href="../index.html#projects">Projects</a>
+        <a href="https://github.com/0x5h4mkp">GitHub</a>
+        <a href="mailto:shamritkphagura@outlook.com">Email</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <article>
+      <header class="case-head">
+        <p class="kicker">Case study &middot; Application layer</p>
+        <h1>Model Access Gateway</h1>
+        <p class="lede">An HTTP server that sits in front of a chat model and decides who gets
+        through. To answer one request it acts as a client of four other services, each
+        speaking a different protocol.</p>
+        <ul class="facts">
+          <li><strong>Language:</strong> Java 21, raw sockets, virtual threads</li>
+          <li><strong>Context:</strong> CSC 138 Project 1, Fall 2026</li>
+          <li><strong>Code:</strong> <a href="https://github.com/0x5h4mkp/model-access-gateway">github.com/0x5h4mkp/model-access-gateway</a></li>
+        </ul>
+        <nav class="toc" aria-label="On this page">
+          <ol>
+            <li><a href="#problem">Problem and scope</a></li>
+            <li><a href="#architecture">Architecture</a></li>
+            <li><a href="#decisions">Design decisions and tradeoffs</a></li>
+            <li><a href="#verification">How it was tested</a></li>
+            <li><a href="#debugging">A bug, and a limitation found in testing</a></li>
+            <li><a href="#evidence">Evidence</a></li>
+            <li><a href="#next">Limitations and next steps</a></li>
+          </ol>
+        </nav>
+      </header>
+
+      <div class="prose">
+      <section id="problem">
+        <h2>1. Problem and scope</h2>
+        <p>Model APIs are expensive, so access to them is metered. This gateway accepts
+        <code>POST /chat</code> requests with an <code>X-User-ID</code> header and a plain-text
+        question, and lets each user through only up to their limit: 3 requests per minute for
+        a default account, 10 for a registered one. Over the limit, the answer is 429 and the
+        model is never called.</p>
+        <p>Deciding that takes four other services, and each one frames its messages
+        differently. TCP delivers a stream of bytes with no message boundaries, so for each
+        protocol the gateway has to know exactly where one message ends:</p>
+        <table>
+          <thead><tr><th>Service</th><th>Protocol</th><th>How a message ends</th></tr></thead>
+          <tbody>
+            <tr><td>Client &rarr; gateway</td><td>HTTP/1.1</td><td>Headers end at a blank CRLF line; the body is exactly <code>Content-Length</code> bytes</td></tr>
+            <tr><td>Time</td><td>RFC 868</td><td>Fixed size: exactly 4 bytes, big-endian seconds since 1900</td></tr>
+            <tr><td>WHOIS</td><td>Text</td><td>Request ends in CRLF; response ends when the server closes the connection (capped at 8 KB)</td></tr>
+            <tr><td>Redis</td><td>RESP2</td><td>Length-prefixed: <code>$4\r\nINCR\r\n</code> declares 4 bytes before sending them</td></tr>
+            <tr><td>fLLM</td><td>HTTP + JSON</td><td>Handled by the provided client</td></tr>
+          </tbody>
+        </table>
+        <h3>What I built vs. what was provided</h3>
+        <table>
+          <thead><tr><th>Part</th><th>Source</th></tr></thead>
+          <tbody>
+            <tr><td><code>serve()</code>, <code>readRequest()</code>, <code>readLine()</code>, <code>currentWindow()</code>, <code>lookupTier()</code>, <code>increment()</code>, <code>writeResponse()</code></td><td>Mine, written with AI assistance</td></tr>
+            <tr><td><code>main()</code> (listener, virtual-thread executors), config parsing, <code>readBackendLine()</code>, <code>writeSafely()</code>, the fLLM HTTP/JSON client</td><td>Instructor-provided starter</td></tr>
+            <tr><td>The Time, WHOIS, Redis, and fLLM services and <code>start.sh</code></td><td>Instructor-provided</td></tr>
+          </tbody>
+        </table>
+        <p>The course allowed AI with citation. My seven methods were written with Claude, as the
+        header of <code>Gateway.java</code> says.</p>
+      </section>
+
+      <section id="architecture">
+        <h2>2. Architecture</h2>
+        <figure>
+          <svg class="diagram" viewBox="0 0 720 300" role="img" aria-labelledby="p1-title p1-desc">
+            <title id="p1-title">Gateway request flow</title>
+            <desc id="p1-desc">A client sends POST /chat to the gateway. The gateway first asks the Time service for the current window, then queries WHOIS and Redis in parallel, compares the attempt count with the tier limit, and either returns 429 or calls the fLLM and returns 200.</desc>
+            <defs><marker id="ah6" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#8a929c"/></marker></defs>
+            <rect x="15" y="115" width="100" height="60" rx="6" class="box"/>
+            <text x="30" y="140" font-size="13" font-weight="600">client</text>
+            <text x="30" y="158" class="small">POST /chat</text>
+            <path d="M115,145 L153,145" class="arrow" marker-end="url(#ah6)"/>
+            <rect x="155" y="25" width="250" height="250" rx="10" class="mine"/>
+            <text x="170" y="50" font-weight="600">Gateway: serve()</text>
+            <text x="170" y="75" class="small">1. parse + validate HTTP (400 if bad)</text>
+            <text x="170" y="95" class="small">2. route: 404 wrong path, 405 not POST</text>
+            <text x="170" y="115" class="small">3. Time: window = seconds / 60</text>
+            <text x="170" y="135" class="small">4. in parallel:</text>
+            <text x="185" y="153" class="small">WHOIS tier + Redis INCR</text>
+            <text x="170" y="175" class="small">5. attempt &gt; limit ? 429</text>
+            <text x="170" y="195" class="small">6. else call fLLM, return 200</text>
+            <text x="170" y="225" class="small">backend failure = 502</text>
+            <text x="170" y="245" class="small">one virtual thread per client</text>
+            <rect x="480" y="20" width="225" height="45" rx="6" class="box"/>
+            <text x="492" y="47" font-size="13">Time (RFC 868), 4 bytes</text>
+            <rect x="480" y="85" width="225" height="45" rx="6" class="box"/>
+            <text x="492" y="112" font-size="13">WHOIS, read until close</text>
+            <rect x="480" y="150" width="225" height="45" rx="6" class="box"/>
+            <text x="492" y="177" font-size="13">Redis RESP2, INCR</text>
+            <rect x="480" y="215" width="225" height="45" rx="6" class="box"/>
+            <text x="492" y="242" font-size="13">fLLM, HTTP + JSON</text>
+            <path d="M405,110 L478,45" class="arrow" marker-end="url(#ah6)"/>
+            <path d="M405,148 L478,108" class="arrow" marker-end="url(#ah6)"/>
+            <path d="M405,152 L478,172" class="arrow" marker-end="url(#ah6)"/>
+            <path d="M405,195 L478,237" class="arrow" marker-end="url(#ah6)"/>
+          </svg>
+          <figcaption>Server to one client, client to four services. Time has to come first because the window is part of the Redis key; WHOIS and Redis don't depend on each other, so they run at the same time.</figcaption>
+        </figure>
+        <pre><code>// time must finish first since the window is part of the redis key
+long window = currentWindow();
+String key = "usage:" + window + ":" + userId;
+
+// submit both before waiting on either so they run at the same time
+var tierFuture    = backends.submit(() -&gt; lookupTier(userId));
+var attemptFuture = backends.submit(() -&gt; increment(key));
+Tier tier    = tierFuture.get();
+long attempt = attemptFuture.get();     // on failure: cancel both, respond 502
+
+int limit = (tier == Tier.REGISTERED) ? REGISTERED_LIMIT : DEFAULT_LIMIT;
+if (attempt &gt; limit) { /* 429, model never called */ }</code></pre>
+      </section>
+
+      <section id="decisions">
+        <h2>3. Design decisions and tradeoffs</h2>
+
+        <h3>Atomic <code>INCR</code>, not read-then-write</h3>
+        <p>The obvious way to count is <code>GET count</code>, compare, then
+        <code>SET count+1</code>. Under concurrency, two requests can both read 2, both decide
+        they're under a limit of 3, and both write 3. Redis <code>INCR</code> does the increment
+        and returns the new value as one operation. Each request gets a unique attempt number
+        (1, 2, 3, 4...), and the decision is just <code>attempt &gt; limit</code>. The burst test
+        below shows this holding with 12 requests at once.</p>
+
+        <h3>Parallel backend calls on virtual threads</h3>
+        <p>Every client connection gets its own virtual thread from the provided listener, so a
+        slow client doesn't block others. Inside a request, the WHOIS and Redis calls are
+        independent, so both are submitted before waiting on either. The request then waits
+        roughly as long as the slower of the two instead of both added together. If either one
+        fails, both futures are cancelled and the client gets 502. If the thread is interrupted,
+        the interrupt flag is restored instead of swallowed.</p>
+
+        <h3>Never trust the other side's framing</h3>
+        <p>Every read is bounded. Headers are capped at 16 KB total (counted across all lines,
+        CRLFs included), bodies at 64 KB, WHOIS responses at 8 KB, Redis lines at 1 KB, and every
+        backend socket has a 3-second timeout. Reading "until EOF" or "until newline" with no cap
+        lets a misbehaving peer use unlimited memory or hang a thread forever.</p>
+
+        <h3>Strict HTTP parsing</h3>
+        <p>The parser accepts a deliberately small subset of HTTP/1.1 and returns 400 for
+        anything outside it: bare LF line endings, a CR without LF, duplicate headers, a header
+        line with no colon, a version other than <code>HTTP/1.1</code>, a missing or non-numeric
+        <code>Content-Length</code>, or a body shorter than declared. The body is read with
+        <code>readNBytes(length)</code>, because a single <code>read()</code> on a TCP stream can
+        return fewer bytes than asked for.</p>
+
+        <h3>Encode, then measure, then write</h3>
+        <p><code>Content-Length</code> counts bytes, not characters. The response body is
+        encoded to UTF-8 first and the header uses the byte array's length. Counting
+        <code>String.length()</code> would be wrong for any reply with a character like
+        <code>&eacute;</code>, which takes two bytes.</p>
+      </section>
+
+      <section id="verification">
+        <h2>4. How it was tested</h2>
+        <p>Against the real provided services, using curl:</p>
+        <ul>
+          <li>Happy path, with UTF-8 text in the body</li>
+          <li>Routing: wrong path returns 404, <code>GET /chat</code> returns 405 with <code>Allow: POST</code></li>
+          <li>About 15 malformed requests: each of the parser rules above should produce 400</li>
+          <li>Rate limits: sequential requests for each tier, plus a parallel burst with <code>curl -Z</code></li>
+          <li>Backend failures: Redis killed mid-run, and a WHOIS record with no <code>Tier</code> field. Both should return 502 without crashing the gateway.</li>
+        </ul>
+        <p>Then against small fake backends written to misbehave on purpose: a Time server that
+        splits its 4 bytes across writes or sends too few, a WHOIS server that sends too much or
+        stalls, and a Redis server that returns an error or the wrong reply type. A counting fake
+        model also confirmed that denied requests never reach the model.</p>
+      </section>
+
+      <section id="debugging">
+        <h2>5. A bug, and a limitation found in testing</h2>
+
+        <h3>Bug: <code>GET /chat</code> returned 400 instead of 405</h3>
+        <p>The first version checked for a blank question inside <code>readRequest()</code>. A
+        GET has an empty body, so the parser threw a "Query is blank" error, which becomes 400,
+        before the routing code that sends 405 ever ran.</p>
+        <p>The fix was to separate two questions. The parser only asks "is this well-formed
+        HTTP?", and <code>GET /chat HTTP/1.1</code> with <code>Content-Length: 0</code> is.
+        Whether the request makes sense for this endpoint is a routing decision. So the blank
+        check moved into <code>serve()</code>, after the 404 and 405 checks:</p>
+        <pre><code>if (!request.path().equals("/chat"))   { /* 404 */ return; }
+if (!request.method().equals("POST"))  { /* 405, Allow: POST */ return; }
+
+// blank query is checked after routing so GET /chat still gets its 405
+String query = new String(request.body(), StandardCharsets.UTF_8);
+if (query.isBlank()) throw new RequestException("Query is blank");</code></pre>
+
+        <h3>Limitation: fixed windows let a burst straddle the boundary</h3>
+        <p>While re-running the tests for this write-up, 11 sequential requests from a
+        10-per-minute user all returned 200. That looked like a bug in the limit check. The
+        cause was the window design: the requests crossed a minute boundary, so the later
+        ones were counted under a new Redis key starting at 1. Re-run at the start of a
+        window, the same user got exactly 10 &times; 200 and 2 &times; 429.</p>
+        <p>The code is doing what the spec asks, but it means a user can get up to twice their
+        limit in a short burst: their full allowance at 0:59 and again at 1:00. That is the
+        weakness of fixed windows, and it's why the token bucket in my
+        <a href="edge-api-policy-engine.html">edge policy engine</a> refills continuously instead.</p>
+      </section>
+
+      <section id="evidence">
+        <h2>6. Evidence</h2>
+        <pre class="term"><code>$ curl -i -X POST -H "X-User-ID: alice" -H "Content-Type: text/plain" \
+       --data "How are you today?" http://127.0.0.1:8080/chat
+<span class="ok">HTTP/1.1 200 OK</span>
+Content-Type: text/plain; charset=utf-8
+Content-Length: 36
+Connection: close
+
+Why do you think that came to mind?
+
+$ curl -i -H "X-User-ID: alice" -H "Content-Type: text/plain" -H "Content-Length: 0" http://127.0.0.1:8080/chat
+HTTP/1.1 405 Method Not Allowed
+Allow: POST</code></pre>
+        <p>Parallel burst: 12 simultaneous requests from one brand-new user.</p>
+        <pre class="term"><code>$ curl -s -Z -X POST -H "X-User-ID: burst$RANDOM" -H "Content-Type: text/plain" -d "hi" \
+       -w "%{http_code}\n" [12 x URL] | sort | uniq -c
+      <span class="ok">3 200</span>          <span class="c"># DEFAULT limit is 3</span>
+      9 429
+
+$ # same burst for a REGISTERED user at the start of a window
+     <span class="ok">10 200</span>          <span class="c"># REGISTERED limit is 10</span>
+      2 429</code></pre>
+        <table>
+          <thead><tr><th>Case</th><th>Result</th></tr></thead>
+          <tbody>
+            <tr><td>New DEFAULT user, 4 sequential requests</td><td>200, 200, 200, 429</td></tr>
+            <tr><td><code>POST /nope</code></td><td>404</td></tr>
+            <tr><td><code>Content-Type: application/json</code></td><td>400</td></tr>
+            <tr><td>WHOIS record with no <code>Tier</code> field</td><td>502</td></tr>
+            <tr><td>Redis process killed</td><td>502 <code>A backend service failed.</code></td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="next">
+        <h2>7. Limitations and next steps</h2>
+        <ul>
+          <li><strong>Boundary bursts.</strong> Replace fixed windows with a sliding-window
+          counter or a token bucket, as described above.</li>
+          <li><strong>Failed requests still count.</strong> <code>INCR</code> runs in parallel
+          with WHOIS, so if WHOIS fails after Redis already counted the attempt, the user loses
+          an attempt and gets a 502. Running WHOIS first would fix that, at the cost of the
+          parallelism.</li>
+          <li><strong>A new TCP connection per backend call.</strong> Every request opens three
+          backend connections. Pooling connections to Redis and WHOIS would cut latency.</li>
+          <li><strong>No keep-alive.</strong> Every response closes the client connection.
+          Supporting persistent connections means framing several requests on one socket, which
+          the <code>Content-Length</code>-based parser is already set up for.</li>
+        </ul>
+        <p>Build and run instructions are in the
+        <a href="https://github.com/0x5h4mkp/model-access-gateway#build-and-run">repository README</a>.</p>
+      </section>
+      </div>
+
+      <nav class="pager" aria-label="More projects">
+        <a href="edge-api-policy-engine.html">&larr; Previous: Edge API Policy Engine</a>
+        <a href="../index.html#projects">All projects &rarr;</a>
+      </nav>
+    </article>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <p>Shamrit Phagura &middot; <a href="mailto:shamritkphagura@outlook.com">shamritkphagura@outlook.com</a> &middot; <a href="https://github.com/0x5h4mkp">github.com/0x5h4mkp</a> &middot; <a href="https://www.linkedin.com/in/shamrit-phagura-510369363/">LinkedIn</a></p>
+    </div>
+  </footer>
+</body>
+</html>
